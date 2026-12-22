@@ -1,6 +1,6 @@
 # 체크토큰 · CheckToken
 
-**Windows 바탕화면에서 AI 사용 한도와 대화 진행 상태를 확인하는 작은 위젯입니다.** 다른 창 위에 띄워 두고 Codex 한도가 언제 초기화되는지, ChatGPT 답변이 끝났는지, BAZE 크레딧이 얼마나 남았는지 확인할 수 있습니다.
+**Windows 바탕화면에서 AI 사용 한도와 대화 진행 상태를 확인하는 작은 위젯입니다.** 다른 창 위에 띄워 두고 한도가 언제 초기화되는지, 답변이 끝났는지, 크레딧이 얼마나 남았는지 확인할 수 있습니다.
 
 [Windows x64 실행 파일 다운로드](https://github.com/meuyeehug/CheckToken/releases/latest/download/CheckToken.exe) · [릴리스와 SHA-256 확인](https://github.com/meuyeehug/CheckToken/releases/latest) · [소스에서 빌드하기](#소스에서-빌드하기)
 
