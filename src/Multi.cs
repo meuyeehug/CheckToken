@@ -307,6 +307,12 @@ partial class Meter
                         reset.ToLocalTime().ToString("M월 d일 HH:mm") + " 초기화";
         return cycle;
     }
+    const int LowPercent = 10;
+    static System.Windows.Media.Brush WarningInk()
+    {
+        return theme == 1 || theme == 4 ? System.Windows.Media.Brushes.Firebrick
+                                        : System.Windows.Media.Brushes.LightCoral;
+    }
     static string Gauge(StackPanel panel, D d, int j, int provider)
     {
         string title = j == 0 ? "5시간" : "주간";
@@ -320,11 +326,13 @@ partial class Meter
                      d.ContainsKey("resetsAt") && d["resetsAt"] != null;
         var group = new StackPanel { Orientation = Orientation.Horizontal, Width = provider == 0 ? 121 : 120 };
         var ring = new Grid { Width = 17, Height = 17, Margin = new Thickness(0, 1, provider == 0 ? 4 : 7, 0) };
-        ring.Children.Add(new System.Windows.Shapes.Ellipse { Stroke = Ink(6), StrokeThickness = 3 });
         int n = Valid(d) ? Left(d) : 0;
+        bool low = Valid(d) && n <= LowPercent;
+        ring.Children.Add(new System.Windows.Shapes.Ellipse {
+            Stroke = low ? WarningInk() : Ink(6), Opacity = low && n > 0 ? .28 : 1, StrokeThickness = 3 });
         if (n > 0)
             ring.Children.Add(new System.Windows.Shapes.Ellipse {
-                Stroke = Ink(4 + j), StrokeThickness = 3,
+                Stroke = low ? WarningInk() : Ink(4 + j), StrokeThickness = 3,
                 StrokeDashArray =
                     new System.Windows.Media.DoubleCollection { n == 100 ? 16 : Math.PI * 14 / 3 * n / 100, 20 },
                 RenderTransformOrigin = new Point(.5, .5),
@@ -341,6 +349,8 @@ partial class Meter
             group.Children.Add(Text(title, 12, 3, false));
         var percent = Text((provider == 0 ? "" : "  ") + (Valid(d) ? n + "%" : "—"),
                            provider == 0 && n == 100 ? 14 : 16, 2, true);
+        if (low)
+            percent.Foreground = WarningInk();
         if (provider == 0)
             group.Children.Add(new Viewbox { Width = 40, Height = 23, StretchDirection = StretchDirection.DownOnly,
                                              Child = percent });
@@ -368,8 +378,9 @@ partial class Meter
 
             var row = new StackPanel();
             var head = new Grid();
-            head.Children.Add(Text(names[i], 14, 2, true));
-            var badge = Text("남은 한도", 11, 3, false);
+            bool combined = i == 0 && chatEnabled;
+            head.Children.Add(Text(combined ? "Codex · ChatGPT" : names[i], 14, 2, true));
+            var badge = Text(combined ? "Codex 남은 한도" : "남은 한도", 11, 3, false);
             badge.HorizontalAlignment = HorizontalAlignment.Right;
             head.Children.Add(badge);
             row.Children.Add(head);
@@ -397,6 +408,11 @@ partial class Meter
                             Convert.ToString(single["hint"]).Replace("월 ", "/").Replace("일", ""), 11, 3, false));
                 }
                 tip += stamp[i] + " 확인";
+                if (plans[i].failures > 0)
+                {
+                    badge.Text = "이전 값 · 재시도 중";
+                    tip += "\n최근 조회 실패 · 마지막 성공 값";
+                }
             }
             else
             {
@@ -428,7 +444,8 @@ partial class Meter
             else
                 row.Children.Add(line);
             if (i == 0)
-                CodexSlot(row);
+                CombinedSlot(row);
+            else ConversationRows(row, localDecks[i], localRows[i].ToArray());
             AddCard(row);
         }
         RenderChats();
@@ -446,8 +463,10 @@ partial class Meter
         if (!enabled[i] || busy[i])
             return;
         busy[i] = true;
-        msg[i] = "조회 중…";
-        Draw();
+        DateTime request = DateTime.UtcNow;
+        plans[i].Begin(request);
+        if (data[i] == null && plans[i].failures == 0) { msg[i] = "조회 중…"; Draw(); }
+        bool success = false;
         try
         {
             D r = await Task.Run(() => Fetch(i));
@@ -458,8 +477,11 @@ partial class Meter
                     Left((D)r[k]);
                     ok = true;
                 }
-            data[i] = ok ? r : null;
-            stamp[i] = DateTime.Now.ToString("HH:mm");
+            success = ok;
+            if (i == 0 && lastQuota > request) return;
+            if (i == 0 && ok) lastQuota = request;
+            if (ok) data[i] = r;
+            if (ok) stamp[i] = DateTime.Now.ToString("HH:mm:ss");
             msg[i] = ok ? "연결됨" : i == 1 ? "Claude 초기 설정 확인" : "한도 정보 없음";
         }
         catch (UnauthorizedAccessException)
@@ -469,11 +491,14 @@ partial class Meter
         }
         catch (Exception)
         {
-            data[i] = null;
             msg[i] = i == 0 ? "Codex 연결 확인" : "연결 확인";
         }
-        busy[i] = false;
-        Draw();
+        finally
+        {
+            plans[i].Finish(DateTime.UtcNow, success || (i == 0 && lastQuota > request), i == 1 ? 60 : 30);
+            busy[i] = false;
+            Draw();
+        }
     }
     static void All()
     {
@@ -531,6 +556,7 @@ partial class Meter
             int id = i;
             var m = Item(agents, names[i], delegate {
                 enabled[id] = !enabled[id];
+                if (id > 0 && !enabled[id]) { localRows[id].Clear(); localDecks[id].Hide(); }
                 data[id] = null;
                 Menu();
                 Draw();
@@ -584,11 +610,20 @@ partial class Meter
                  Poll();
                  Browser();
              });
+        var linkStatus = Item(menu, "브라우저 확장 연결 설정", ConfigureBridge);
+        var bazeStatus = Item(menu, "", null);
+        bazeStatus.IsEnabled = false;
+        menu.Opened += delegate {
+            linkStatus.Header = BridgeLabel();
+            bazeStatus.Visibility = baze ? Visibility.Visible : Visibility.Collapsed;
+            bazeStatus.Header = BazeStatus();
+        };
         Item(menu, "위젯 종료", () => w.Close());
     }
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == BridgeOrigin) { Relay(); return; }
         bool first;
         using (var mutex = new System.Threading.Mutex(true, @"Local\AgentFloatV14", out first))
         {
@@ -599,11 +634,14 @@ partial class Meter
                 @"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Title='체크토큰 · " +
                 @"CheckToken' WindowStyle='None' AllowsTransparency='True' Background='Transparent' " +
                 @"ResizeMode='NoResize' ShowInTaskbar='False' ShowActivated='False' Topmost='True' " +
-                @"SizeToContent='WidthAndHeight' FontFamily='Malgun Gothic'><StackPanel Name='rows' " +
-                @"Margin='8,8,8,0'/></Window>");
+                @"SizeToContent='WidthAndHeight' FontFamily='Malgun Gothic'>" +
+                @"<ScrollViewer VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled' " +
+                @"Focusable='False'><StackPanel Name='rows' " +
+                @"Margin='8,8,8,0'/></ScrollViewer></Window>");
             stack = Get<StackPanel>("rows");
             Directory.CreateDirectory(dir);
             var area = SystemParameters.WorkArea;
+            ((ScrollViewer)w.Content).MaxHeight = area.Height;
             w.Left = area.Right - 286;
             w.Top = area.Bottom - 110;
             try
@@ -635,18 +673,12 @@ partial class Meter
                 }
             };
             Menu();
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
             var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             clock.Tick += delegate
             {
                 ClockTick();
             };
             clock.Start();
-            timer.Tick += delegate
-            {
-                All();
-            };
-            timer.Start();
             Options();
             if (!baze && !chatEnabled && !Array.Exists(enabled, x => x))
                 enabled[0] = true;

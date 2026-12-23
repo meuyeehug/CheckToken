@@ -37,27 +37,66 @@ partial class Meter
         var m = Regex.Match(s, @"^.{8,105}?[.!?。](?=\s|$)");
         return m.Success ? m.Value : s.Length > 110 ? s.Substring(0, 109) + "…" : s;
     }
+    static bool Asking(string state) { return state == "답변 필요" || state == "승인 필요"; }
+    static bool Failed(string state) { return state == "중단" || state == "오류"; }
+    static bool Attention(string state) { return Asking(state) || Failed(state); }
+    static bool EndsInQuestion(string text)
+    {
+        return Regex.IsMatch(text ?? "", @"[?？][\s*_~]*$");
+    }
     class Chat
     {
         public string id = "", turn = "", title = "", state = "";
-        public int votes;
+        public int votes, candidateVotes;
+        public DateTime candidateSince;
+        public bool finalQuestion, internalReview;
+        public string routeId = "";
         public DateTime start, last;
         public long size = -1;
+        string questionCall = "";
         public void Accept(string line)
         {
             if (line.Length < 30 || line.Length > 2000000 ||
-                !line.Substring(0, Math.Min(180, line.Length)).Contains("\"event_msg\""))
+                (!line.Substring(0, Math.Min(180, line.Length)).Contains("\"event_msg\"") &&
+                 !line.Contains("\"request_user_input") &&
+                 (questionCall == "" || !line.Contains("\"function_call_output\""))))
                 return;
             try
             {
                 var e = new JavaScriptSerializer().Deserialize<D>(line);
-                if (S(e, "type") != "event_msg")
-                    return;
                 D p = (D)e["payload"];
                 string type = S(p, "type"), tid = S(p, "turn_id");
                 DateTime time = DateTimeOffset.Parse(S(e, "timestamp")).UtcDateTime;
+                if (S(e, "type") == "response_item" && Running(this))
+                {
+                    string name = S(p, "name");
+                    if (type == "function_call" && (name == "request_user_input_async" || name == "request_user_input"))
+                    {
+                        questionCall = S(p, "call_id");
+                        state = "답변 필요";
+                        last = time;
+                    }
+                    else if (type == "function_call_output" && questionCall != "" && questionCall == S(p, "call_id"))
+                    {
+                        if (!Regex.IsMatch(S(p, "output"), @"""accepted""\s*:\s*true"))
+                        {
+                            state = "작업 중";
+                            questionCall = "";
+                        }
+                    }
+                    return;
+                }
+                if (S(e, "type") != "event_msg") return;
+                if (type == "token_count")
+                {
+                    QueueQuota(p,time);
+                    if (state == "작업 중") last = time;
+                    return;
+                }
                 if (type == "task_started")
                 {
+                    questionCall = "";
+                    finalQuestion = false;
                     turn = tid;
                     start = last = time;
                     state = "작업 중";
@@ -68,7 +107,12 @@ partial class Meter
                 last = time;
                 if (type == "task_complete")
                 {
-                    state = "완료";
+                    if (!Failed(state))
+                    {
+                        finalQuestion = EndsInQuestion(S(p, "last_agent_message"));
+                        state = finalQuestion ? "답변 필요" : "완료";
+                    }
+                    questionCall = "";
                     return;
                 }
                 if (type == "turn_aborted" || type == "task_aborted")
@@ -76,7 +120,7 @@ partial class Meter
                     state = "중단";
                     return;
                 }
-                if (type == "task_failed" || type == "turn_failed")
+                if (type == "task_failed" || type == "turn_failed" || type == "error")
                 {
                     state = "오류";
                     return;
@@ -86,20 +130,26 @@ partial class Meter
                 if (type == "request_user_input" || type == "exec_approval_request" ||
                     type == "apply_patch_approval_request")
                 {
-                    state = "응답 대기";
+                    state = type == "request_user_input" ? "답변 필요" : "승인 필요";
                     return;
                 }
 
+                if (type == "user_input_response" || type == "user_message" || type == "approval_response")
+                {
+                    questionCall = "";
+                    state = "작업 중";
+                    return;
+                }
                 if (type != "item_completed")
                     return;
                 D item = (D)p["item"];
                 string kind = S(item, "type");
-                if (kind == "UserMessage" || kind == "AgentMessage")
+                if (kind == "UserMessage" || (kind == "AgentMessage" && !Asking(state)))
                 {
-
+                    questionCall = "";
                     state = "작업 중";
                 }
-                if (kind == "CommandExecution" && state == "응답 대기")
+                if ((kind == "CommandExecution" || kind == "FileChange") && state == "승인 필요")
                     state = "작업 중";
             }
             catch
@@ -144,6 +194,17 @@ partial class Meter
             c.size = f.Position;
         }
     }
+    static bool IsGuardian(string header)
+    {
+        if (String.IsNullOrEmpty(header) || !header.Contains("subagent")) return false;
+        var record = new JavaScriptSerializer { MaxJsonLength = 16777216 }.Deserialize<D>(header);
+        if (S(record, "type") != "session_meta") return false;
+        object payload, source, agent;
+        if (!record.TryGetValue("payload", out payload) || !(payload is D) ||
+            !((D)payload).TryGetValue("source", out source) || !(source is D) ||
+            !((D)source).TryGetValue("subagent", out agent)) return false;
+        return S(agent as D, "other") == "guardian";
+    }
     static List<Chat> Scan()
     {
         var now = DateTime.UtcNow;
@@ -181,10 +242,17 @@ partial class Meter
             {
                 Chat c;
                 bool known = files.TryGetValue(f.FullName, out c);
+                if (known && c.internalReview) continue;
                 if (!known)
                 {
+                    if (f.Length == 0) continue;
                     c = new Chat { id = Path.GetFileNameWithoutExtension(f.Name).Substring(28) };
+                    using (var input = new FileStream(f.FullName, FileMode.Open, FileAccess.Read,
+                                                       FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(input))
+                        c.internalReview = IsGuardian(reader.ReadLine());
                     files[f.FullName] = c;
+                    if (c.internalReview) continue;
                     if (f.LastWriteTimeUtc < now.AddDays(-1))
                     {
                         using (var tail = new FileStream(f.FullName, FileMode.Open, FileAccess.Read,
@@ -227,18 +295,19 @@ partial class Meter
             catch
             {
             }
+        RefreshTurnStates(list);
         return list.OrderByDescending(x => Running(x)).ThenByDescending(x => x.last).ToList();
     }
     static bool Running(Chat c)
     {
-        return c.state == "작업 중" || c.state == "응답 대기";
+        return c.state == "작업 중" || c.state == "응답 대기" || Asking(c.state);
     }
     static bool watch = true, recent = false, baze = false, reading = false, checking = false;
     static List<Chat> chats = new List<Chat>(), web = new List<Chat>();
     static string error = "", lastKey = "";
 
     static string prefs = Path.Combine(dir, "monitor.txt");
-    static bool compact;
+    static bool compact, listMode;
     static void Options()
     {
         try
@@ -249,6 +318,7 @@ partial class Meter
             baze = a[2] == "1";
             compact = a.Length > 3 && a[3] == "1";
             chatEnabled = a.Length < 5 || a[4] == "1";
+            listMode = a.Length > 5 && a[5] == "1";
         }
         catch
         {
@@ -261,6 +331,7 @@ partial class Meter
             chatEnabled = !chatEnabled;
             generation++;
             general.Clear();
+            chatTracker.Clear();
             chatHint = "열린 대화 확인 중";
         }
         if (i == 0)
@@ -272,6 +343,8 @@ partial class Meter
         if (!baze)
         {
             web.Clear();
+            bazeGeneration++;
+            bazeTracker.Clear();
             if (!chatEnabled && !enabled.Any(x => x))
                 enabled[0] = true;
         }
@@ -281,14 +354,7 @@ partial class Meter
             chats.Clear();
         if (i == 3)
             compact = !compact;
-        try
-        {
-            File.WriteAllLines(prefs, new[] { watch ? "1" : "0", recent ? "1" : "0", baze ? "1" : "0",
-                                              compact ? "1" : "0", chatEnabled ? "1" : "0" });
-        }
-        catch
-        {
-        }
+        SaveOptions();
         Menu();
         Draw();
         Save();
@@ -296,8 +362,31 @@ partial class Meter
         Browser();
         CheckGeneral();
     }
+    static void SaveOptions()
+    {
+        try
+        {
+            File.WriteAllLines(prefs, new[] { watch ? "1" : "0", recent ? "1" : "0", baze ? "1" : "0",
+                                              compact ? "1" : "0", chatEnabled ? "1" : "0",
+                                              listMode ? "1" : "0" });
+        }
+        catch
+        {
+        }
+    }
+    static void SetLayout(bool vertical)
+    {
+        if (listMode == vertical) return;
+        listMode = vertical;
+        SaveOptions();
+        Menu();
+        Draw();
+    }
     static void Controls(ContextMenu m)
     {
+        var layout = Item(m, "대화 표시 방식", null);
+        Item(layout, "한 줄 슬라이드", () => SetLayout(false)).IsChecked = !listMode;
+        Item(layout, "전체 목록", () => SetLayout(true)).IsChecked = listMode;
         Item(m, "BAZE 크레딧 상세 접기", () => Toggle(3)).IsChecked = compact;
         var sub = Item(m, "대화 모니터링", null);
         Item(sub, "Codex 대화 실시간 표시", () => Toggle(0)).IsChecked = watch;
@@ -311,6 +400,7 @@ partial class Meter
         try
         {
             chats = await Task.Run(() => Scan());
+            ConsumeQuota();
             error = "";
         }
         catch
@@ -326,6 +416,9 @@ partial class Meter
             foreach (var c in chats)
                 if (ShowChat(c))
                     yield return c;
+        for (int i=1;i<=2;i++)
+            if (enabled[i])
+                foreach (var c in localRows[i]) yield return c;
         if (chatEnabled)
             foreach (var c in general)
                 yield return c;
@@ -335,7 +428,9 @@ partial class Meter
     }
     static void Redraw()
     {
-        string key = String.Join("\n", Visible().Select(c => c.id + c.title + c.state + c.turn + "|" + c.votes)) +
+        if (enabled[0] && watch) ObserveTransitions(0,chats);
+        if (baze) ObserveTransitions(3,web);
+        string key = String.Join("\n", Visible().Select(c => c.id + c.title + c.state + c.turn + "|" + c.votes + "|" + c.routeId)) +
                      error + chatHint;
         if (key != lastKey)
         {
@@ -346,15 +441,18 @@ partial class Meter
     static void Monitor()
     {
         StartSlides();
+        StartLive();
+        StartBridge();
         StartGeneral();
-        var tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        var tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         tick.Tick += delegate
         {
             Poll();
+            ScanLocal();
         };
         tick.Start();
         Poll();
-        var bt = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        var bt = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         bt.Tick += delegate
         {
             Browser();

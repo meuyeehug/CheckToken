@@ -30,10 +30,15 @@ partial class Meter
                 Amount(group, f);
         }
         balance = Amount(t, "remaining");
-        creditTime = DateTime.Now.ToString("HH:mm");
+        creditTime = DateTime.Now.ToString("HH:mm:ss");
         creditTip = "전체 " + Amount(t, "quota") + " 크레딧\n사용 " + Amount(t, "used") + " 크레딧\n" +
-                    creditTime + " 조회 · 5분마다 갱신";
+                    creditTime + " 조회 · 작업 변화 시 및 15초마다 갱신";
         creditData = response;
+    }
+    static bool LowCredits(D d)
+    {
+        decimal quota = Convert.ToDecimal(d["quota"]);
+        return quota > 0 && d["remaining"] != null && Convert.ToDecimal(d["remaining"]) <= quota * (LowPercent / 100m);
     }
     static void CreditRow(StackPanel panel, string label, D d, int color)
     {
@@ -41,14 +46,18 @@ partial class Meter
         row.Children.Add(Text(label, 11, 3, false));
         var numbers = new StackPanel { Orientation = Orientation.Horizontal,
                                        HorizontalAlignment = HorizontalAlignment.Right };
-        numbers.Children.Add(Text(Units(d, "used"), 12, 2, true));
+        bool low = LowCredits(d);
+        var used = Text(Units(d, "used"), 12, 2, true);
+        if (low)
+            used.Foreground = WarningInk();
+        numbers.Children.Add(used);
         numbers.Children.Add(Text(" / " + Units(d, "quota"), 11, 3, false));
         row.Children.Add(numbers);
         var quota = Convert.ToDouble(d["quota"]);
         var fraction = quota > 0 ? Math.Max(0, Math.Min(1, Convert.ToDouble(d["used"]) / quota)) : 0;
         var bar = new Grid { Height = 4, Margin = new Thickness(0, 4, 0, 1) };
         bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = Ink(6) });
-        bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = Ink(color),
+        bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = low ? WarningInk() : Ink(color),
                                       HorizontalAlignment = HorizontalAlignment.Left, Width = 252 * fraction });
         var tip = label + "\n사용 " + Amount(d, "used") + " / " + Amount(d, "quota") + "\n잔여 " +
                   Amount(d, "remaining");
@@ -79,26 +88,31 @@ partial class Meter
         if (!baze || fetching)
             return;
         fetching = true;
+        plans[3].Begin(DateTime.UtcNow);
+        bool success = false;
         try
         {
             SetBalance(await Task.Run(() => Credits()));
+            success = true;
         }
         catch
         {
-            creditData = null;
-            balance = "조회 실패";
-            creditTime = "";
+            if (creditData == null) balance = "조회 실패";
             creditTip = "BAZE API 키와 연결 상태를 확인하세요.";
         }
+        plans[3].Finish(DateTime.UtcNow, success, 15);
         fetching = false;
         Draw();
     }
     class Deck
     {
         public Grid viewport;
+        public bool sourceLabels;
+        public Dictionary<string, Deck> rows = new Dictionary<string, Deck>();
         public bool closing;
         public void Hide()
         {
+            rows.Clear();
             viewport = null;
             closing = false;
             Sync(new Chat[0]);
@@ -110,6 +124,7 @@ partial class Meter
         public Chat outgoing;
         public Chat selected;
         public Dictionary<string, string> previous = new Dictionary<string, string>();
+        Dictionary<string, int> counts = new Dictionary<string, int>();
         public HashSet<string> pending = new HashSet<string>();
         public string playing = "";
         public DateTime began;
@@ -121,12 +136,16 @@ partial class Meter
         {
             var states = new Dictionary<string, string>();
             var nextTurns = new Dictionary<string, string>();
-            Chat incoming = null;
+            var nextCounts = new Dictionary<string, int>();
+            Chat incoming = null, alert = null;
             foreach (var c in rows)
             {
                 string prior, oldTurn;
                 bool known = previous.TryGetValue(c.id, out prior);
                 bool newTurn = c.turn != "" && turns.TryGetValue(c.id, out oldTurn) && c.turn != oldTurn;
+                if (Attention(c.state) && (newTurn || prior != c.state) &&
+                    (known || Running(c) || c.last > DateTime.UtcNow.AddSeconds(-35)) &&
+                    (alert == null || c.last > alert.last)) alert = c;
                 bool started = c.state == "작업 중" && (!known || newTurn || prior == "완료" || prior == "중단" ||
                                                         prior == "오류" || prior == "열림");
                 if (started || (!known && c.state == "열림"))
@@ -136,16 +155,24 @@ partial class Meter
                         incoming = c;
                 }
                 nextTurns[c.id] = c.turn;
-                if (c.state == "완료" && previous.TryGetValue(c.id, out prior) &&
-                    (prior == "작업 중" || prior == "응답 대기" ||
-                     (this == chatDeck &&
-                      (prior == "열림" || prior == "상태 미확인" ||
-                       (prior == "완료" && selected != null && selected.id == c.id && c.votes > selected.votes)))))
+                bool browser = this == chatDeck || this == bazeDeck;
+                bool resumed = browser && !known && c.start != default(DateTime)
+                               && (DateTime.UtcNow - c.last).TotalSeconds < 5;
+                int count;
+                bool more = counts.TryGetValue(c.id, out count) && c.votes > count && c.turn == "";
+                bool transitioned = Asking(prior) || prior == "작업 중" || prior == "응답 대기" ||
+                    (browser && (prior == "열림" || prior == "상태 미확인" || prior == "확인 중" ||
+                                 (prior == "완료" && (newTurn || more))));
+                if (c.state == "완료" && (resumed || (known && transitioned)))
                     pending.Add(c.id);
+                nextCounts[c.id] = c.votes;
                 states[c.id] = c.state;
             }
+            counts = nextCounts;
             turns = nextTurns;
-            if (incoming != null)
+            bool hold = playing == current && playing != "" && states.ContainsKey(current) &&
+                        states[current] == "완료" && DateTime.UtcNow < began.AddSeconds(4);
+            if (incoming != null && !hold)
             {
                 expand = previous.Count == 0;
                 current = entering = incoming.id;
@@ -159,6 +186,23 @@ partial class Meter
             foreach (var c in rows)
                 if (!ids.Contains(c.id))
                     ids.Add(c.id);
+            if (alert != null)
+            {
+                if (current != alert.id) outgoing = selected;
+                current = alert.id;
+                entering = "";
+                deadline = DateTime.UtcNow.AddSeconds(10);
+                began = DateTime.UtcNow;
+            }
+            else if (!hold && pending.Count > 0 && !(states.ContainsKey(current) &&
+                     Attention(states[current]) && DateTime.UtcNow < began.AddSeconds(4)))
+            {
+                string ready = ids.First(pending.Contains);
+                if (ready != current)
+                    outgoing = selected;
+                current = ready;
+                deadline = DateTime.UtcNow.AddSeconds(10);
+            }
             if (!ids.Contains(current))
             {
                 current = ids.FirstOrDefault() ?? "";
@@ -184,15 +228,16 @@ partial class Meter
         }
         public bool Next(bool force)
         {
-            if (ids.Count < 2 || (!force && DateTime.UtcNow < deadline))
+            bool queued = pending.Count > 0 && DateTime.UtcNow >= began.AddSeconds(4);
+            if (ids.Count < 2 || (!force && !queued && DateTime.UtcNow < deadline))
                 return false;
             outgoing = selected;
-            current = ids[(ids.IndexOf(current) + 1) % ids.Count];
+            current = queued ? ids.First(pending.Contains) : ids[(ids.IndexOf(current) + 1) % ids.Count];
             deadline = DateTime.UtcNow.AddSeconds(10);
             return true;
         }
     }
-    static Deck codexDeck = new Deck(), bazeDeck = new Deck();
+    static Deck bazeDeck = new Deck();
     static void Animate(Animatable target, DependencyProperty prop, double a, double b, int ms, int delay,
                         double elapsed)
     {
@@ -212,7 +257,7 @@ partial class Meter
         var scale = new ScaleTransform(1, 1);
         halo.RenderTransform = scale;
         badge.Children.Add(halo);
-        var circle = new System.Windows.Shapes.Ellipse { Width = 17, Height = 17, Fill = Ink(4), Opacity = .15 };
+        var circle = new System.Windows.Shapes.Ellipse { Width = 17, Height = 17, Fill = Ink(4), Opacity = .25 };
         badge.Children.Add(circle);
         var pen = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 5,10 L 8.5,13.5 L 15,6.5"),
                                                    Stroke = Ink(4),
@@ -223,7 +268,7 @@ partial class Meter
                                                    StrokeDashArray = new DoubleCollection { 9, 10 } };
         badge.Children.Add(pen);
         group.Children.Add(badge);
-        group.Children.Add(Text("완료", 11, 4, true));
+        group.Children.Add(Text("완료", 12, 4, true));
         double elapsed = (DateTime.UtcNow - deck.began).TotalMilliseconds;
         if (deck.playing == c.id && elapsed < 1550 && SystemParameters.ClientAreaAnimation)
         {
@@ -242,17 +287,32 @@ partial class Meter
         }
         return group;
     }
+    static Brush StatusInk(string state)
+    {
+        if (Failed(state)) return WarningInk();
+        if (Asking(state))
+            return theme == 1 || theme == 4 ? new SolidColorBrush(Color.FromRgb(192, 78, 0)) : Brushes.Orange;
+        return Ink(4);
+    }
     static FrameworkElement Block(Chat c, Deck deck, int index)
     {
         var grid = new DockPanel { Height = 24, Width = 232,
                                    ToolTip = new TextBlock { Text = c.title + " · " + c.state,
                                                              TextWrapping = TextWrapping.Wrap, MaxWidth = 320 } };
         var status = c.state == "완료" ? Done(deck, c) : Text(c.state, 11, 5, true);
+        if (Attention(c.state)) ((TextBlock)status).Foreground = StatusInk(c.state);
         DockPanel.SetDock(status, Dock.Right);
         grid.Children.Add(status);
-        var title = Text(c.title, 12, 2, true);
+        if (deck.sourceLabels)
+        {
+            bool gpt = c.id.StartsWith("chat/") || c.id.StartsWith("app/");
+            var tag = Text(gpt ? "ChatGPT" : "Codex", 10, gpt ? 4 : 5, true);
+            tag.Margin = new Thickness(0, 0, 7, 0);
+            grid.Children.Add(tag);
+        }
+        var title = Text(c.title, deck.sourceLabels && c.title.Length > 12 ? 11 : 12, 2, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
-        title.Margin = new Thickness(0, 0, 8, 0);
+        title.Margin = new Thickness(0, 0, 4, 0);
         grid.Children.Add(title);
         if (deck.ids.Count > 1)
         {
@@ -397,6 +457,28 @@ partial class Meter
         var surface =
             new Border { Child = frame, Margin = new Thickness(0, 9, 0, 0), CornerRadius = new CornerRadius(10),
                          Background = tint, Padding = new Thickness(10, 6, 10, 6) };
+        if (deck.selected.state == "완료" || Attention(deck.selected.state))
+        {
+            var accent = Asking(deck.selected.state) ? Brushes.DarkOrange : StatusInk(deck.selected.state);
+            var highlight = (SolidColorBrush)accent.Clone();
+            highlight.Opacity = .18;
+            surface.Background = highlight;
+            surface.BorderBrush = accent;
+            surface.BorderThickness = new Thickness(3, 0, 0, 0);
+            surface.Padding = new Thickness(7, 6, 10, 6);
+            if (SystemParameters.ClientAreaAnimation)
+            {
+                // Preserve the pulse phase across redraws and slide changes.
+                const int halfCycle = 1400;
+                long phase = pulseClock.ElapsedMilliseconds % (2 * halfCycle);
+                highlight.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(.10, .26,
+                    TimeSpan.FromMilliseconds(halfCycle)) {
+                        AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+                        EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                        BeginTime = TimeSpan.FromMilliseconds(-phase)
+                    });
+            }
+        }
         var viewport = new Grid { Height = 45, ClipToBounds = true };
         deck.viewport = viewport;
         surface.Height = 36;
@@ -404,19 +486,75 @@ partial class Meter
         viewport.Children.Add(surface);
         parent.Children.Add(viewport);
         Reveal(deck, viewport, surface, next, tint);
+        if (w != null && prior != null && prior.state != "완료" &&
+            deck.selected.state == "완료" && deck.playing == deck.current)
+        {
+            viewport.Loaded += delegate {
+                if (deck.viewport == viewport && viewport.IsVisible)
+                    viewport.BringIntoView();
+            };
+        }
     }
     static bool ShowChat(Chat c)
     {
-        return Running(c) || recent ||
+        return (Running(c) && !c.finalQuestion) || recent ||
                c.last > DateTime.UtcNow.AddSeconds(-Math.Max(
-                            35, 12 * chats.Count(x => Running(x) || x.last > DateTime.UtcNow.AddMinutes(-3))));
+                            35, 12 * chats.Count(x => (Running(x) && !x.finalQuestion) || x.last > DateTime.UtcNow.AddMinutes(-3))));
     }
-    static void CodexSlot(StackPanel area)
+    static void ConversationRows(StackPanel area, Deck deck, Chat[] list)
     {
-        var list = watch && enabled[0] ? chats.Where(ShowChat).ToArray() : new Chat[0];
+        deck.sourceLabels = deck == chatDeck && enabled[0] && watch && chatEnabled;
+        if (!listMode)
+        {
+            deck.rows.Clear();
+            Slot(area, deck, list);
+            return;
+        }
+        if (deck.viewport != null || deck.ids.Count > 0)
+            deck.Hide();
+        var present = new HashSet<string>();
+        foreach (var c in list.OrderByDescending(Running))
+        {
+            if (!present.Add(c.id)) continue;
+            Deck row;
+            if (!deck.rows.TryGetValue(c.id, out row))
+                deck.rows[c.id] = row = new Deck();
+            row.sourceLabels = deck.sourceLabels;
+            Slot(area, row, new[] { c });
+        }
+        foreach (var id in deck.rows.Keys.Where(id => !present.Contains(id)).ToArray())
+        {
+            var row = deck.rows[id];
+            Slot(area, row, new Chat[0]);
+            if (row.viewport == null) deck.rows.Remove(id);
+        }
+    }
+    static IEnumerable<Chat> MergeConversations(Chat[] codex, Chat[] gpt)
+    {
+        foreach (var c in codex) yield return c;
+        foreach (var c in gpt)
+        {
+            string key = c.id.StartsWith("chat/") ? c.id.Substring(5) : c.routeId;
+            if (key != "")
+            {
+                if (codex.Any(x => String.Equals(x.id, key, StringComparison.OrdinalIgnoreCase) &&
+                    (c.id.StartsWith("chat/") || x.title == c.title))) continue;
+            }
+            else if (c.id.StartsWith("app/") && !String.IsNullOrWhiteSpace(c.title) &&
+                     c.title != "제목 미제공" && !c.title.EndsWith("…") &&
+                     gpt.Count(x => x.title == c.title) == 1 &&
+                     codex.Count(x => x.title == c.title) == 1)
+                continue;
+            yield return c;
+        }
+    }
+    static void CombinedSlot(StackPanel area)
+    {
+        var visible = watch ? chats.Where(ShowChat).ToArray() : new Chat[0];
+        var list = MergeConversations(visible, chatEnabled ? general.ToArray() : new Chat[0]);
         if (watch && error != "")
             area.Children.Add(Text(error, 11, 3, false));
-        Slot(area, codexDeck, list);
+        ConversationRows(area, chatDeck, list.ToArray());
     }
     static void AddCard(StackPanel body)
     {
@@ -434,9 +572,7 @@ partial class Meter
     }
     static void RenderChats()
     {
-        GeneralCard();
-        if (!enabled[0])
-            codexDeck.Hide();
+        if (!enabled[0]) GeneralCard();
         if (!baze)
         {
             bazeDeck.Hide();
@@ -446,13 +582,15 @@ partial class Meter
         AddCard(panel);
         var head = new Grid();
         head.Children.Add(Text("BAZE", 14, 2, true));
-        var info = Text("총 잔여 크레딧", 11, 3, false);
+        var info = Text(plans[3].failures > 0 && creditData != null ? "이전 값 · 재시도 중" : "총 잔여 크레딧", 11, 3, false);
         info.HorizontalAlignment = HorizontalAlignment.Right;
         head.Children.Add(info);
         panel.Children.Add(head);
         var line = new Grid { Height = 25, ToolTip = creditTip };
         var value = Text(balance, 17, 4, true);
-        if (theme == 1 || theme == 4)
+        if (creditData != null && LowCredits((D)creditData["total"]))
+            value.Foreground = WarningInk();
+        else if (theme == 1 || theme == 4)
             value.Foreground = Brushes.Black;
         line.Children.Add(value);
         var ts = Text(creditTime == "" ? "" : creditTime + " 확인", 10, 3, false);
@@ -467,11 +605,12 @@ partial class Meter
             if (Convert.ToDecimal(extra["quota"]) != 0 || Convert.ToDecimal(extra["used"]) != 0)
                 CreditRow(panel, "구매분 사용량", extra, 4);
         }
-        Slot(panel, bazeDeck, web.ToArray());
+        ConversationRows(panel, bazeDeck, web.ToArray());
     }
+    static readonly System.Diagnostics.Stopwatch pulseClock = System.Diagnostics.Stopwatch.StartNew();
     static void Rotate()
     {
-        if (codexDeck.Next(false) | bazeDeck.Next(false) | chatDeck.Next(false))
+        if (!listMode && (bazeDeck.Next(false) | chatDeck.Next(false) | localDecks[1].Next(false) | localDecks[2].Next(false)))
             Draw();
     }
     static DispatcherTimer slider;

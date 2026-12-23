@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "CheckToken Live",
+  "version": "1.3.1",
+  "description": "ChatGPT와 BAZE 탭의 작업 상태를 이 PC의 체크토큰 위젯에 전달합니다.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoSPmdSaT2tz8Z+07aj6F86Coi3hO+UrILNP9quPTgqmNGsRZtDDpGTuOwtZjRGGa2kZ+Pqrt2e1mJq0dLuw65zjfc5HTCktb8jALTovHxE85+R5LnkHcbyebi/JsNGzhCUc699n29mGT+6J9x3rA1DDp/mZz9dYOeYzOTjHWHKHH4BJklzWUTEag5pJ7Ls9s0fDb4PRENw0S9VhCsrziHreYlFG5dGYKQ81jbCjr1a4FOcWQAX8RG6c0J64y/K7GdDxjDPj9QCq011c7zaFZ86cpXA4OHJBwe1GQldMqczah+P7HIouvg/69UEGESe8OSIdMJc24p2rp5Y3gzg+D7wIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [{
+    "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*", "https://app.baze.co/*"],
+    "js": ["live.js"]
+  }]
+}

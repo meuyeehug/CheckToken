@@ -6,16 +6,53 @@ using System.Windows.Automation;
 using System.Threading.Tasks;
 partial class Meter
 {
-    static Dictionary<string, Chat> history = new Dictionary<string, Chat>();
+    static Tracker bazeTracker = new Tracker();
+    static int bazeGeneration;
     static string BazeState(bool stop, bool feedback, bool composer, Chat prev)
     {
         if (stop)
             return "작업 중";
-        if (feedback && composer && prev != null && (prev.state == "작업 중" || prev.state == "완료"))
+        if (feedback && prev != null && (composer || Running(prev) || prev.state == "완료"))
             return "완료";
+        if (prev != null && Running(prev))
+            return "응답 대기";
         return composer ? "열림" : "상태 미확인";
     }
-    static List<Chat> ReadWeb()
+    static Chat BazeObservation(Chat prev, bool stop, bool feedback, bool composer, int votes, DateTime now, Signals signals)
+    {
+        bool waiting = prev != null && Running(prev);
+        bool wasDone = prev != null && prev.state == "완료";
+        bool candidate = waiting && !stop && feedback && votes > prev.votes;
+        var since = candidate && prev.candidateVotes == votes && prev.candidateSince != default(DateTime)
+            ? prev.candidateSince : now;
+        bool confirmed = candidate && (now - since).TotalMilliseconds >= 1600 &&
+                         (now - prev.start).TotalMilliseconds >= 2350;
+        string state = signals.question != "" ? signals.question :
+            !stop && signals.problem ? "오류" : !stop && signals.interrupted ? "중단" :
+            wasDone && !stop ? "완료" :
+            BazeState(stop, confirmed, composer, prev);
+        if (state == "응답 대기" && waiting && prev.state == "작업 중" &&
+            (now - prev.last).TotalSeconds < 5) state = "작업 중";
+        var row = new Chat { state = state, last = now, votes = votes };
+        if (Running(row))
+        {
+            row.start = waiting ? prev.start : now;
+            if (waiting) row.votes = prev.votes;
+            if (!stop && waiting && state == "작업 중") row.last = prev.last;
+            if (candidate) { row.candidateVotes = votes; row.candidateSince = since; }
+        }
+        if (state == "완료" && prev != null)
+        {
+            row.start = prev.start;
+            if (wasDone)
+            {
+                row.last = prev.last;
+                row.votes = prev.votes;
+            }
+        }
+        return row;
+    }
+    static List<Chat> ReadWeb(Dictionary<string, Chat> history)
     {
         var result = new Dictionary<string, Chat>();
         var wins = AutomationElement.RootElement.FindAll(
@@ -38,11 +75,12 @@ partial class Meter
                 string title = Regex.Replace(doc.Current.Name, @"(?i)\s*[|\-·]\s*BAZE.*$", "").Trim();
                 if (title == "" || title == "BAZE")
                     continue;
-                string id = url.AbsolutePath + "|" + title;
+                string id = BazeId(url.AbsolutePath, title);
                 Chat prev;
                 history.TryGetValue(id, out prev);
                 bool stop = false, composer = false, feedback = false, up = false;
                 int votes = 0;
+                var signals = new Signals();
 
                 var cache = new CacheRequest();
                 cache.Add(AutomationElement.NameProperty);
@@ -71,18 +109,20 @@ partial class Meter
 
                         if (type != ControlType.Button)
                             continue;
+                        signals.Note(n, "", type, false);
                         if (Regex.IsMatch(n,
                                           @"^(?:응답|생성|답변|작업|실행|출력|메시지 " +
                                           @"생성)?\s*(중지|중단|정지|멈추기|중지하기|Stop generating|Stop)$",
                                           RegexOptions.IgnoreCase))
                             stop = true;
-                        if (!composer && n == "좋아요")
+                        if ((n == "좋아요" || n == "Like"))
                         {
                             up = true;
                         }
-                        if (!composer && n == "싫어요" && up)
+                        if ((n == "싫어요" || n == "Dislike") && up)
                         {
                             feedback = true;
+                            signals.problem = signals.interrupted = false;
                             votes++;
                             up = false;
                         }
@@ -90,28 +130,14 @@ partial class Meter
                 }
                 var now = DateTime.UtcNow;
 
-                bool fresh = prev != null && (prev.state == "완료" || votes > prev.votes);
-                string state = BazeState(stop, feedback && fresh, composer, prev);
-                Chat row = new Chat { id = id, title = Short(title), state = state, last = now };
-                row.votes = votes;
-                if (state == "작업 중")
-                {
-                    row.start = prev != null && prev.state == state ? prev.start : now;
-                    if (prev != null && prev.state == state)
-                        row.votes = prev.votes;
-                }
-                if (state == "완료" && prev != null)
-                {
-                    row.start = prev.start;
-                    if (prev.state == state)
-                        row.last = prev.last;
-                }
+                Chat row = BazeObservation(prev, stop, feedback, composer, votes, now, signals);
+                row.id = id;
+                row.title = Short(title);
                 result[id] = row;
             }
             catch
             {
             }
-        history = result;
         return result.Values.ToList();
     }
     static async void Browser()
@@ -119,15 +145,19 @@ partial class Meter
         if (!baze || checking)
             return;
         checking = true;
+        int token = bazeGeneration;
+        var before = bazeTracker.Snapshot();
+        var scan = DateTime.UtcNow;
         try
         {
-            var r = await Task.Run(() => ReadWeb());
-            if (baze)
-                web = r;
+            var r = await Task.Run(() => ReadWeb(before));
+            if (baze && token == bazeGeneration)
+                web = bazeTracker.Merge(r, scan);
         }
         catch
         {
-            web.Clear();
+            if (baze && token == bazeGeneration)
+                web = bazeTracker.Merge(new List<Chat>(), scan);
         }
         checking = false;
         Redraw();

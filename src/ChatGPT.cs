@@ -11,6 +11,7 @@ using System.Windows.Threading;
 partial class Meter
 {
     static bool chatEnabled = true, chatChecking;
+    static Tracker chatTracker = new Tracker();
     static List<Chat> general = new List<Chat>();
     static Deck chatDeck = new Deck();
     static string chatHint = "열린 대화 확인 중";
@@ -40,6 +41,7 @@ partial class Meter
         public bool stop, composer, send, problem, interrupted, plainStop;
         public int feedback;
         public bool promptSeen, answered;
+        public string question = "";
         public int ratings;
         public string selected = "";
         public void Note(string n, string id, ControlType kind, bool active)
@@ -59,6 +61,7 @@ partial class Meter
                     promptSeen = true;
                     answered = false;
                     problem = interrupted = false;
+                    question = "";
                 }
                 if (Regex.IsMatch(n, @"(?i)^(피드백|Feedback|Give feedback|응답 피드백)$"))
                 {
@@ -80,7 +83,11 @@ partial class Meter
                     ratings++;
                     answered = true;
                 }
-                if (Regex.IsMatch(n, @"(?i)^(Retry response|응답 다시 시도|오류로 다시 시도)$"))
+                if (Regex.IsMatch(n, @"(?i)^(답변 제출|선택 제출|답변 보내기|submit answers?|submit choices?)$"))
+                    question = "답변 필요";
+                if (Regex.IsMatch(n, @"(?i)^(승인|승인하기|한 번 허용|실행 허용|allow once|approve|approve once)$"))
+                    question = "승인 필요";
+                if (Regex.IsMatch(n, @"(?i)^(Retry response|응답 다시 시도|오류로 다시 시도|생성 다시 시도|Retry generation)$"))
                     problem = true;
                 if (Regex.IsMatch(n, @"(?i)^(Continue generating|계속 생성하기|생성 계속하기)$"))
                     interrupted = true;
@@ -92,11 +99,11 @@ partial class Meter
     static Chat Evaluate(string id, string title, Signals sig, Chat prev, DateTime now)
     {
         var row = new Chat { id = id, title = title, state = "열림", last = now, votes = sig.ratings };
-        if (sig.stop)
+        if (sig.question != "" || sig.stop)
         {
-            row.state = "작업 중";
+            row.state = sig.question != "" ? sig.question : "작업 중";
             row.start = now;
-            if (prev != null && prev.state == "작업 중")
+            if (prev != null && (Running(prev) || prev.state == "상태 미확인"))
             {
                 row.votes = prev.votes;
                 row.start = prev.start;
@@ -116,13 +123,16 @@ partial class Meter
                     row.last = prev.last;
             }
         }
-        else if (prev != null && (prev.state == "작업 중" || prev.state == "상태 미확인" || prev.state == "열림"))
+        else if (prev != null && (Running(prev) || prev.state == "상태 미확인" || prev.state == "열림"))
         {
             row.start = prev.start;
             if (!sig.promptSeen && sig.ratings > prev.votes)
                 row.state = "완료";
-            else if (prev.state != "작업 중")
+            else if (!Running(prev))
+            {
                 row.state = prev.state;
+                row.votes = Math.Max(prev.votes, row.votes);
+            }
             else if (now - prev.last < TimeSpan.FromSeconds(5))
             {
                 row.state = "작업 중";
@@ -130,7 +140,10 @@ partial class Meter
                 row.votes = prev.votes;
             }
             else
+            {
                 row.state = "상태 미확인";
+                row.votes = prev.votes;
+            }
         }
         else if (prev != null && prev.state == "완료" && !sig.promptSeen && sig.ratings > prev.votes)
         {
@@ -210,7 +223,7 @@ partial class Meter
                 }
                 if (!onWeb)
                 {
-                    if (!sig.composer && !sig.send && sig.ratings == 0)
+                    if (sig.question == "" && !sig.problem && !sig.interrupted && !sig.composer && !sig.send && !sig.stop && !sig.plainStop && sig.ratings == 0 && sig.feedback == 0)
                         continue;
                     if (title == "")
                         title = sig.selected;
@@ -224,6 +237,11 @@ partial class Meter
                     title = "제목 미제공";
                 Chat old = before.FirstOrDefault(c => c.id == id);
                 var row = Evaluate(id, title, sig, old, DateTime.UtcNow);
+                // initialRoute belongs to window creation and can point to a different chat.
+                if (desktop && !onWeb && !String.IsNullOrEmpty(raw) &&
+                    raw.IndexOf("initialRoute=", StringComparison.OrdinalIgnoreCase) < 0)
+                    row.routeId = Regex.Match(Uri.UnescapeDataString(raw),
+                        @"(?i)[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}").Value;
                 if (!results.ContainsKey(id) || row.state == "작업 중")
                     results[id] = row;
             }
@@ -238,19 +256,21 @@ partial class Meter
             return;
         chatChecking = true;
         int token = generation;
-        var prev = general.ToList();
+        var prev = chatTracker.Snapshot().Values.ToList();
+        var scan = DateTime.UtcNow;
         try
         {
             var next = await Task.Run(() => ReadGeneral(prev));
             if (chatEnabled && generation == token)
             {
-                general = next;
+                general = chatTracker.Merge(next, scan);
                 chatHint = "열린 대화 감지 대기";
             }
         }
         catch
         {
-            general.Clear();
+            if (!chatEnabled || generation != token) return;
+            general = chatTracker.Merge(new List<Chat>(), scan);
             chatHint = "창 확인 필요";
         }
         finally
@@ -278,11 +298,11 @@ partial class Meter
         head.Children.Add(note);
         panel.Children.Add(head);
         panel.ToolTip = "선택된 ChatGPT 대화를 확인합니다. 배경 탭과 일부 앱 화면은 감지되지 않을 수 있어요.";
-        Slot(panel, chatDeck, general.ToArray());
+        ConversationRows(panel, chatDeck, general.ToArray());
     }
     static void StartGeneral()
     {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += delegate
         {
             CheckGeneral();
