@@ -76,7 +76,82 @@ partial class Meter
         catch (InvalidDataException) {}
         catch (UnauthorizedAccessException) {}
     }
-    static bool listening;
+    static string AgentHookPath()
+    {
+        return Path.Combine(profile, @".gemini\config\hooks.json");
+    }
+    static bool AgentHookEnabled()
+    {
+        return File.Exists(AgentHookPath()) && File.ReadAllText(AgentHookPath()).Contains("--agy-stop");
+    }
+    static void ConfigureAgentHook()
+    {
+        string file = AgentHookPath();
+        try
+        {
+            var json = new JavaScriptSerializer();
+            var config = File.Exists(file) ? json.Deserialize<D>(File.ReadAllText(file)) : new D();
+            if (config == null || config.ContainsKey("checktoken"))
+            {
+                MessageBox.Show("기존 Antigravity 연결 설정을 확인하세요.", "CheckToken");
+                return;
+            }
+            if (MessageBox.Show("Antigravity가 작업을 마치면 CheckToken에 완료 신호를 보내도록 사용자 hooks.json에 Stop 명령을 추가할까요?",
+                "Antigravity 완료 알림", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            config["checktoken"] = new { Stop = new[] { new {
+                type = "command", command = "\"" + exe + "\" --agy-stop", timeout = 5
+            } } };
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, json.Serialize(config), new UTF8Encoding(false));
+                if (File.Exists(file)) File.Replace(tmp, file, null);
+                else File.Move(tmp, file);
+            }
+            finally { if (File.Exists(tmp)) File.Delete(tmp); }
+            StartBridge();
+            MessageBox.Show("Antigravity에서 새 세션을 시작하면 완료 알림이 적용됩니다.", "CheckToken");
+        }
+        catch (Exception) { MessageBox.Show("Antigravity 완료 알림 설정을 확인하세요.", "CheckToken"); }
+    }
+    static byte[] AgentStopFrame(D data)
+    {
+        Guid id;
+        string reason = S(data,"terminationReason");
+        if (S(data,"hookEventName") != "Stop" || !Object.Equals(data.ContainsKey("fullyIdle") ? data["fullyIdle"] : null, true)
+            || (reason != "NO_TOOL_CALL" && reason != "TERMINAL_STEP_TYPE" && reason != "INJECTED_RESPONSE")
+            || !Guid.TryParse(S(data,"conversationId"), out id)) return null;
+        return Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(
+            new { service = "agy", state = "완료", conversation = id.ToString() }));
+    }
+    static void RelayAgentStop()
+    {
+        try
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = 1048576, RecursionLimit = 16 };
+            using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+            {
+                var buffer = new char[json.MaxJsonLength + 1];
+                int count = input.ReadBlock(buffer, 0, buffer.Length);
+                if (count == 0 || count == buffer.Length) return;
+                var bytes = AgentStopFrame(json.Deserialize<D>(new string(buffer, 0, count)));
+                if (bytes == null) return;
+                using (var pipe = new NamedPipeClientStream(".", PipeName(), PipeDirection.Out))
+                {
+                    pipe.Connect(300);
+                    using (var writer = new BinaryWriter(pipe))
+                    {
+                        writer.Write(bytes.Length);
+                        writer.Write(bytes);
+                    }
+                }
+            }
+        }
+        catch (Exception) { }
+    }
+    static bool listening, agentHook;
     static DateTime browserSignal, bazeSignal, bazeHidden, bazeDone;
     static string BazeStatus()
     {
@@ -94,7 +169,9 @@ partial class Meter
     }
     static void StartBridge()
     {
-        if (listening || !File.Exists(HostFile())) return;
+        try { agentHook = AgentHookEnabled(); } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (listening || (!agentHook && !File.Exists(HostFile()))) return;
         listening = true;
         Task.Run(async delegate {
             while (!w.Dispatcher.HasShutdownStarted)
@@ -125,11 +202,14 @@ partial class Meter
                 using (pipe)
                 using (var reader = new BinaryReader(pipe))
                 {
-                    while (pipe.IsConnected && File.Exists(HostFile()))
+                    while (pipe.IsConnected && (agentHook || File.Exists(HostFile())))
                     {
                         var raw = Encoding.UTF8.GetString(ReadFrame(reader));
                         var eventData = new JavaScriptSerializer { RecursionLimit = 4 }.Deserialize<D>(raw);
-                        w.Dispatcher.Invoke(new Action(() => { if (File.Exists(HostFile())) ApplyEvent(eventData); }));
+                        w.Dispatcher.Invoke(new Action(() => {
+                            if (S(eventData,"service") == "agy" ? agentHook : File.Exists(HostFile()))
+                                ApplyEvent(eventData);
+                        }));
                     }
                 }
             }
@@ -138,6 +218,13 @@ partial class Meter
     }
     static void ApplyEvent(D e)
     {
+        if (S(e,"service") == "agy")
+        {
+            Guid conversation;
+            if (enabled[2] && S(e,"state") == "완료" && Guid.TryParse(S(e,"conversation"), out conversation))
+                NotifyChat(names[2], new Chat { id = conversation.ToString(), title = "Gemini · " + conversation.ToString("N").Substring(0,8) });
+            return;
+        }
         browserSignal = DateTime.UtcNow;
         bool b = S(e,"service") == "baze";
         if (b)
@@ -150,7 +237,11 @@ partial class Meter
         if (b ? !baze : (!chatEnabled || S(e,"service") != "gpt")) return;
         string path = S(e,"path"), title = S(e,"title"), id;
         if (path.Length > 512 || !path.StartsWith("/") || title.Length > 256) return;
-        if (b) id = BazeId(path, title);
+        if (b)
+        {
+            if (BazeMenu(title) || BazePlaceholder(title)) return;
+            id = BazeId(path, title);
+        }
         else if (!ChatUrl("https://chatgpt.com" + path, out id)) return;
         string state = S(e,"state");
         if (state != "작업 중" && state != "완료" && !Attention(state)) return;
@@ -158,6 +249,8 @@ partial class Meter
         var c = new Chat { id = id, title = Short(title), state = state, start = now, last = now, turn = S(e,"turn") };
         c.finalQuestion = Asking(state) && Object.Equals(e.ContainsKey("finalQuestion") ? e["finalQuestion"] : null, true);
         if (c.title == "") c.title = "제목 미제공";
+        c.hiddenTab = e.ContainsKey("hidden") && Object.Equals(e["hidden"], true);
+        if (e.ContainsKey("focused") && e["focused"] is bool) c.tabFocused = (bool)e["focused"];
         if (b)
         {
             if (state == "완료") bazeDone = now;

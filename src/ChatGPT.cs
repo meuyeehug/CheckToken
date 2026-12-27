@@ -11,7 +11,7 @@ using System.Windows.Threading;
 partial class Meter
 {
     static bool chatEnabled = true, chatChecking;
-    static Tracker chatTracker = new Tracker();
+    static Tracker chatTracker = new Tracker { Completed = c => NotifyChat("ChatGPT", c) };
     static List<Chat> general = new List<Chat>();
     static Deck chatDeck = new Deck();
     static string chatHint = "열린 대화 확인 중";
@@ -237,6 +237,7 @@ partial class Meter
                     title = "제목 미제공";
                 Chat old = before.FirstOrDefault(c => c.id == id);
                 var row = Evaluate(id, title, sig, old, DateTime.UtcNow);
+                row.browserWindow = win.Current.NativeWindowHandle;
                 // initialRoute belongs to window creation and can point to a different chat.
                 if (desktop && !onWeb && !String.IsNullOrEmpty(raw) &&
                     raw.IndexOf("initialRoute=", StringComparison.OrdinalIgnoreCase) < 0)

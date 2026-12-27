@@ -1,5 +1,10 @@
 (() => {
   const baze = location.hostname === "app.baze.co";
+  function pageTitle() {
+    return document.title.replace(/^(ChatGPT|BAZE)\s*[-–—|·:]\s*/i,"")
+      .replace(/\s*[-–—|·]\s*(ChatGPT|BAZE).*$/i,"").trim().slice(0,160);
+  }
+  const menu = /^(API\s*키|API\s*keys?|마이\s*페이지|My\s*Page|API Gateway|설정|Settings)$/i;
   let path, baseline, active, queued, lastSent = 0;
   let intent, previousButton, lastPulse = 0, finishedAt = -Infinity, confirmTimer;
   function pulse() {
@@ -15,6 +20,7 @@
     report("작업 중");
   }
   function markSent(event) {
+    if (menu.test(pageTitle())) return;
     const el = event.target;
     if (el.closest?.('nav,aside,[hidden]')) return;
     if (event.type === "keydown") {
@@ -37,21 +43,25 @@
   const stop = /^(?:(?:응답|생성|답변|작업|실행|출력|메시지)(?: 생성)?\s*)?(?:중지|중단|정지|멈추기|중지하기|stop(?: generating| streaming| responding)?)$/i;
   const positive = /^(좋아요|like|good response|좋은 응답|좋은 답변|유용한 답변|응답이 좋습니다|피드백|feedback|give feedback)$/i;
   function report(state, finalQuestion = false) {
-    const title = document.title.replace(/^(ChatGPT|BAZE)\s*[-–—|·:]\s*/i,"")
-      .replace(/\s*[-–—|·]\s*(ChatGPT|BAZE).*$/i,"").trim().slice(0,160);
+    const title = pageTitle();
     lastSent = Date.now();
     active.state = state;
-    chrome.runtime.sendMessage({path, title, state, finalQuestion, hidden:document.hidden, turn:active.turn}).catch(() => {});
+    chrome.runtime.sendMessage({path, title, state, finalQuestion, hidden:document.hidden,
+      focused:document.hasFocus?.(), turn:active.turn}).catch(() => {});
   }
   function inspect() {
     if (!chrome.runtime.id) return;
+    if (baze && menu.test(pageTitle())) {
+      active = intent = baseline = previousButton = undefined;
+      return;
+    }
     const next = location.pathname;
     if (path !== next) {
       path = next;
       // A new conversation may receive its permanent URL only after submission.
-      if (!baze || !intent || Date.now() - intent.time > 15000) {
+      if (!baze || !intent || intent.routed || Date.now() - intent.time > 15000) {
         active = intent = undefined;
-      }
+      } else intent.routed = true;
       baseline = previousButton = undefined;
       finishedAt = -Infinity;
     }
@@ -128,6 +138,7 @@
     }
   }
   const observer = new MutationObserver(() => {
+    if (!chrome.runtime.id) return;
     if (queued && !document.hidden) return;
     queued = true;
     // Background timers can be suspended for minutes. Inspect DOM changes

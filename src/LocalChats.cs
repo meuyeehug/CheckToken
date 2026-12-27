@@ -23,7 +23,11 @@ partial class Meter
             string title = Short(S(e,type == "custom-title" ? "customTitle" : "aiTitle"));
             if (title != "") c.title = title;
         }
-        if (type == "user") c.state = "작업 중";
+        if (type == "user")
+        {
+            c.state = "작업 중";
+            if (S(e,"uuid") != "") c.turn = S(e,"uuid");
+        }
         if (type != "assistant") return;
         object message;
         if (!e.TryGetValue("message",out message)) return;
@@ -100,6 +104,7 @@ partial class Meter
                 if (!enabled[i]) continue;
                 if (rows.Any(c=>!localRows[i].Any(old=>old.id==c.id && old.last==c.last)))
                     plans[i].Changed(DateTime.UtcNow);
+                if (i == 1) AlertLocal(i, localRows[i], rows);
                 localRows[i] = rows;
             }
             Redraw();

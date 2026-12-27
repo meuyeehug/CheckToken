@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using D = System.Collections.Generic.Dictionary<string, object>;
@@ -23,8 +23,97 @@ partial class Meter
 
     public static void TestOffline()
     {
+        var viewing = new Chat { id = "/c/demo", title = "인사 나누기" };
+        Check(ViewingChat("BAZE", viewing, "chrome", "인사 나누기 | BAZE - Chrome", 11), "Visible BAZE conversation");
+        Check(!ViewingChat("BAZE", viewing, "chrome", "업무 문서 - Chrome", 11) &&
+              !ViewingChat("BAZE", viewing, "excel", "인사 나누기", 12), "Other tab or app gets popup");
+        viewing.hiddenTab = true;
+        Check(!ViewingChat("ChatGPT", viewing, "chrome", "ChatGPT - Chrome", 11), "Hidden conversation gets popup");
+        viewing.hiddenTab = false;
+        viewing.tabFocused = false;
+        Check(!ViewingChat("BAZE", viewing, "chrome", "인사 나누기 | BAZE", 11), "Other browser window active");
+        viewing.tabFocused = true;
+        Check(ViewingChat("ChatGPT", viewing, "chrome", "Dynamic title", 11), "Focused browser conversation");
+        viewing.tabFocused = null;
+        viewing.browserWindow = 11;
+        Check(ViewingChat("ChatGPT", viewing, "chatgpt", "ChatGPT", 11) &&
+              !ViewingChat("ChatGPT", viewing, "chrome", "ChatGPT", 12), "Desktop window identity");
+        viewing.browserWindow = 0;
+        Check(ViewingChat("Codex", viewing, "codex", "Codex", 1) &&
+              ViewingChat("Claude Code", viewing, "windowsterminal", "Claude Code", 2) &&
+              ViewingChat("Gemini · Antigravity", viewing, "antigravity", "Antigravity", 3) &&
+              !ViewingChat("Codex", viewing, "chrome", "Codex guide", 2), "Foreground desktop providers");
+        var workingChat = new Chat { state="작업 중" };
+        var doneChat = new Chat { state="완료" };
+        Check(FinishedTurn(workingChat, doneChat) && !FinishedTurn(null, doneChat) &&
+              !FinishedTurn(doneChat, doneChat) && !FinishedTurn(workingChat, new Chat { state="오류" }),
+              "Local completions exclude history, duplicates and errors");
+        var stopData = new D { {"conversationId", Guid.NewGuid().ToString()}, {"hookEventName","Stop"},
+            {"terminationReason","NO_TOOL_CALL"}, {"fullyIdle",true}, {"lastUserInput","synthetic-private-message"} };
+        var frame = AgentStopFrame(stopData);
+        Check(frame != null && !System.Text.Encoding.UTF8.GetString(frame).Contains("synthetic-private-message"),
+              "Antigravity completion excludes input");
+        stopData["terminationReason"] = "USER_CANCELED";
+        Check(AgentStopFrame(stopData) == null, "No alert on cancelled agent");
+        // Synthetic values only: validate the direct credit contract without network calls.
+        var pool = new D { {"quota", 100m}, {"used", 25m}, {"remaining", 75m} };
+        var validCredit = new D { {"object", "credit_balance"}, {"monthly_allocated", pool},
+            {"org_granted", pool}, {"purchased", pool}, {"total", pool} };
+        Check(ValidateBazeCredits(validCredit) == validCredit, "Direct BAZE credit response");
+        var bearer = CreateBazeRequest("synthetic", true);
+        var legacy = CreateBazeRequest("synthetic", false);
+        Check(bearer.RequestUri.AbsoluteUri == "https://api.baze.co/v1/gateway/credits/" &&
+            legacy.RequestUri == bearer.RequestUri, "BAZE official credits endpoint");
+        Check(bearer.Headers["Authorization"] == "Bearer synthetic" && bearer.Headers["x-api-key"] == null &&
+            legacy.Headers["Authorization"] == null && legacy.Headers["x-api-key"] == "synthetic" &&
+            !bearer.AllowAutoRedirect && !legacy.AllowAutoRedirect, "BAZE isolated authentication headers");
+        bool retry;
+        foreach (string reason in new[] { "disabled", "admin_disabled", "auto_disabled", "expired", "revoked", "held", "rejected", "unknown" })
+        {
+            string body = "{\"detail\":{\"data\":{\"reason\":\"" + reason + "\"}},\"message\":\"synthetic-secret\"}";
+            string feedback = BazeAuthError(new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(body)), out retry);
+            Check(!retry, "No alternate header for status " + reason);
+            Check((feedback == BazeHttpError(401)) == (reason == "unknown") && !feedback.Contains("synthetic-secret"),
+                "BAZE authentication feedback " + reason);
+        }
+        string invalidBody = "{\"detail\":{\"code\":401,\"message\":\"authentication_error - Invalid API key\"}}";
+        Check(BazeAuthError(new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(invalidBody)), out retry).Contains("인식") && retry,
+            "BAZE invalid key response");
+        bool masked = false;
+        try { BazeKey("synthetic****masked"); }
+        catch (BazeCreditException) { masked = true; }
+        Check(masked, "BAZE masked input");
+        bool rejected = false;
+        try { ValidateBazeCredits(new D {{"object", "credit_balance"}}); }
+        catch (System.IO.InvalidDataException) { rejected = true; }
+        Check(rejected, "Reject incomplete direct credit response");
+        rejected = false;
+        try { BazeKey("{\"key\":\"synthetic\"}"); }
+        catch (BazeCreditException) { rejected = true; }
+        Check(rejected && BazeKey("  synthetic-key  ") == "synthetic-key", "API key input validation");
+        Check(BazeHttpError(401).Contains("만료") && BazeHttpError(403).Contains("권한") &&
+            BazeHttpError(429).Contains("제한"), "Specific BAZE HTTP error feedback");
+        string originalDir = dir;
+        string keyTestDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "CheckToken-key-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            dir = keyTestDir;
+            SaveBazeKey("synthetic-test-key");
+            Check(ReadBazeKey() == "synthetic-test-key" &&
+                System.Text.Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(BazeKeyPath())).IndexOf("synthetic-test-key", StringComparison.Ordinal) < 0,
+                "DPAPI key roundtrip and no plaintext file");
+            SaveBazeKey("synthetic-replacement-key");
+            Check(ReadBazeKey() == "synthetic-replacement-key", "Replace encrypted key");
+        }
+        finally
+        {
+            dir = originalDir;
+            if (System.IO.Directory.Exists(keyTestDir)) System.IO.Directory.Delete(keyTestDir, true);
+        }
         ApplyEvent(new D { {"service","gpt"}, {"state","connected"}, {"hidden",true} });
         Check(bazeHidden == default(DateTime), "Separate GPT and BAZE connections");
+        Check(BazeMenu("API 키") && BazeMenu("마이페이지") && BazePlaceholder("새 채팅") &&
+              !BazeMenu("API 키 사용법") && !BazePlaceholder("인사 나누기"), "BAZE navigation filter");
         ApplyEvent(new D { {"service","baze"}, {"state","connected"}, {"hidden",true} });
         Check(BazeStatus().Contains("배경") && !BazeStatus().Contains("완료"),
               "Hidden BAZE heartbeat without false completion");
@@ -192,6 +281,25 @@ partial class Meter
         Check(((MenuItem)((MenuItem)menu.Items[0]).Items[1]).IsChecked, "List menu selection");
         var temp = System.IO.Path.GetTempFileName();
         var original = prefs;
+        int notifications = 0;
+        var alerts = new Tracker { Completed = delegate { notifications++; } };
+        alerts.Push(new Chat { id="a", state="작업 중", turn="one" }, now);
+        alerts.Push(new Chat { id="a", state="완료", turn="one" }, now);
+        alerts.Push(new Chat { id="a", state="완료", turn="one" }, now);
+        alerts.Merge(new System.Collections.Generic.List<Chat> {
+            new Chat { id="a", state="완료" }, new Chat { id="b", state="열림" }
+        }, now.AddSeconds(6));
+        Check(notifications == 1, "Single notification across duplicate completion signals");
+        alerts.Push(new Chat { id="a", state="작업 중", turn="two" }, now.AddSeconds(8));
+        alerts.Push(new Chat { id="a", state="완료", turn="two" }, now.AddSeconds(10));
+        Check(notifications == 2, "Notify again for a new turn");
+        alerts.Push(new Chat { id="a", state="완료", turn="other-tab", last=now.AddSeconds(11) }, now.AddSeconds(11));
+        alerts.Push(new Chat { id="a", state="완료", turn="one" }, now.AddSeconds(12));
+        Check(notifications == 2, "Ignore second tab and delayed relay replay");
+        alerts.Push(new Chat { id="a", state="작업 중", turn="three" }, now.AddSeconds(13));
+        alerts.Push(new Chat { id="a", state="완료", turn="three" }, now.AddSeconds(16));
+        alerts.Push(new Chat { id="b", state="완료", turn="four" }, now.AddSeconds(16));
+        Check(notifications == 4, "Independent chats and subsequent answers still notify");
         try
         {
             prefs = temp;

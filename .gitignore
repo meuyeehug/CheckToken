@@ -20,3 +20,6 @@ auth.json
 .npmrc
 Thumbs.db
 Desktop.ini
+
+# BAZE DPAPI-encrypted local API key
+*.dpapi

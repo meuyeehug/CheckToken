@@ -51,6 +51,9 @@ partial class Meter
         public DateTime candidateSince;
         public bool finalQuestion, internalReview;
         public string routeId = "";
+        public int browserWindow;
+        public bool hiddenTab;
+        public bool? tabFocused;
         public DateTime start, last;
         public long size = -1;
         string questionCall = "";
@@ -319,6 +322,7 @@ partial class Meter
             compact = a.Length > 3 && a[3] == "1";
             chatEnabled = a.Length < 5 || a[4] == "1";
             listMode = a.Length > 5 && a[5] == "1";
+            notifyBaze = a.Length < 7 || a[6] == "1";
         }
         catch
         {
@@ -368,7 +372,7 @@ partial class Meter
         {
             File.WriteAllLines(prefs, new[] { watch ? "1" : "0", recent ? "1" : "0", baze ? "1" : "0",
                                               compact ? "1" : "0", chatEnabled ? "1" : "0",
-                                              listMode ? "1" : "0" });
+                                              listMode ? "1" : "0", notifyBaze ? "1" : "0" });
         }
         catch
         {
@@ -399,7 +403,9 @@ partial class Meter
         reading = true;
         try
         {
-            chats = await Task.Run(() => Scan());
+            var nextChats = await Task.Run(() => Scan());
+            if (watch && enabled[0]) AlertLocal(0, chats, nextChats);
+            chats = nextChats;
             ConsumeQuota();
             error = "";
         }

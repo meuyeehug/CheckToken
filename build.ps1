@@ -6,7 +6,7 @@ try {
     $compiler = Join-Path $fx 'csc.exe'
     if (!(Test-Path $compiler)) { throw 'Install .NET Framework 4.8 on Windows x64.' }
     New-Item -ItemType Directory -Path dist -Force | Out-Null
-    $refs = @('/r:System.Web.Extensions.dll', '/r:System.Xaml.dll')
+    $refs = @('/r:System.Web.Extensions.dll', '/r:System.Xaml.dll', '/r:System.Security.dll')
     foreach ($assembly in 'WindowsBase','PresentationCore','PresentationFramework','UIAutomationClient','UIAutomationTypes') {
         $refs += "/r:$fx\WPF\$assembly.dll"
     }
@@ -20,7 +20,14 @@ try {
         & .\dist\SmokeTest.exe
         if ($LASTEXITCODE) { throw 'Smoke test failed.' }
     }
-    Get-FileHash dist\CheckToken.exe -Algorithm SHA256
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead((Resolve-Path 'dist\CheckToken.exe').Path)
+    try {
+        'SHA256 ' + [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
 } finally {
     Pop-Location
 }

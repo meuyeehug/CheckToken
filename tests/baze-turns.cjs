@@ -8,7 +8,7 @@ function scenario(hidden) {
   let clock=30000, poll, nodes=[old];
   const context = {
     location:{hostname:"app.baze.co",pathname:"/c/1"},
-    document:{hidden,title:"대화",querySelectorAll:s=>s.startsWith("[data-message")?[]:nodes,
+    document:{hidden,hasFocus:()=>!hidden,title:"대화",querySelectorAll:s=>s.startsWith("[data-message")?[]:nodes,
               addEventListener:(k,h)=>handlers[k]=h},
     chrome:{runtime:{id:"test",sendMessage:async e=>{if(e.state!=="connected")events.push(e)},
                      onMessage:{addListener:f=>poll=f}}},
@@ -40,6 +40,7 @@ function scenario(hidden) {
   assert.deepEqual(states,["작업 중","완료"]);
   assert.equal(new Set(events.map(e=>e.turn)).size,1);
   assert.equal(events.filter(e=>e.state==="완료").length,1);
+  assert.equal(events.find(e=>e.state==="완료").focused,!hidden);
   submit();read(150,rebuilt,fresh,stop);read(100,rebuilt,fresh,btn("좋아요"));
   read(3000,rebuilt,fresh,btn("좋아요"));
   assert.equal(events.filter(e=>e.state==="완료").length,2);
