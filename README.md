@@ -1,5 +1,14 @@
 # 체크토큰 · CheckToken
 
+## 소스에서 빌드한 버전의 완료 알림
+
+Windows에서 기존 위젯을 종료한 뒤 `BUILD_CHECKTOKEN.cmd`를 실행하고 `dist\CheckToken.exe`를 여세요. **CheckToken Live 1.3.3**으로 확장을 새로고침한 뒤 기존 대화 탭도 새로고침하세요.
+
+- BAZE와 ChatGPT에서 완료된 대화 탭에 포커스가 있으면 소리만 울립니다. 다른 탭이나 창에서 작업 중이면 대화 제목과 서비스명이 담긴 팝업도 5초간 표시합니다.
+- Codex와 Claude Code는 작업 기록에서 완료를 감지하고 앱과 창 제목으로 현재 대화를 판단합니다. 터미널 제목으로 구분하기 어려운 경우 팝업이 뜰 수 있습니다.
+- Gemini · Antigravity는 위젯 우클릭 → **Antigravity 완료 알림 연결**에서 Stop 이벤트를 등록하고 새 세션을 시작하세요.
+- 위젯 우클릭 → **전체 대화 완료 알림 (소리 · 팝업)**에서 알림을 켜거나 끕니다. **완료 알림 미리보기**에서 모양과 소리를 확인할 수 있습니다.
+
 ## v1.3.1 변경 사항
 
 **[실행 파일만 받기](https://github.com/meuyeehug/CheckToken/releases/download/v1.3.1/CheckToken.exe)** · **[브라우저 확장 포함 ZIP 받기](https://github.com/meuyeehug/CheckToken/releases/download/v1.3.1/CheckToken-Live.zip)**
@@ -29,7 +38,7 @@ BAZE에서는 전송 직후나 답변이 끝날 때 **완료와 작업 중이 �
 
 1. 위의 **브라우저 확장 포함 ZIP**을 풀고 기존 위젯을 종료한 뒤 새 `CheckToken.exe`를 실행하세요.
 2. 위젯 우클릭 → **브라우저 확장 연결 설정 → 예**를 선택하세요. 이미 같은 위치에 연결했다면 이 단계는 건너뛰세요.
-3. Chrome은 `chrome://extensions`, Edge는 `edge://extensions`에서 **개발자 모드**를 켜고 **압축해제된 확장 프로그램 로드**로 `extension` 폴더를 선택하세요. 기존 폴더를 업데이트했다면 **CheckToken Live**의 새로고침 버튼을 누르고 버전이 **1.3.1**인지 확인하세요.
+3. Chrome은 `chrome://extensions`, Edge는 `edge://extensions`에서 **개발자 모드**를 켜고 **압축해제된 확장 프로그램 로드**로 `extension` 폴더를 선택하세요. 기존 폴더를 업데이트했다면 **CheckToken Live**의 새로고침 버튼을 누르고 버전이 **1.3.3**인지 확인하세요.
 4. 입력 중인 내용을 저장한 뒤 열려 있던 ChatGPT와 BAZE 탭을 각각 새로고침하세요. 위젯 우클릭 메뉴에서 BAZE의 **배경** 수신 시각과 **완료** 수신 시각을 따로 확인할 수 있습니다.
 
 확장은 이 PC의 위젯으로 대화 제목, 페이지 경로, 작업 구분값, 상태와 탭 표시 여부를 보냅니다. 대화 본문은 보내지 않습니다. 브라우저가 탭을 정지하거나 사이트의 화면 구성이 바뀌면 감지가 늦어지거나 누락될 수 있습니다.
@@ -162,8 +171,19 @@ node "$dir\claude.cjs" test
 
 **대화 제목과 상태만 보려면** 우클릭 → **표시할 에이전트 → BAZE**를 켜고, Chrome이나 Edge에서 [BAZE](https://app.baze.co/)에 로그인해 대화를 열어 두세요. 크레딧 숫자를 보려면 아래 연결이 추가로 필요합니다.
 
+### BAZE 크레딧 연결하기 (수정된 소스에서 빌드한 위젯)
+
+1. [BAZE](https://app.baze.co/)의 API Gateway에서 본인 계정의 사용 가능한 API 키를 준비하세요. [공식 인증 가이드](https://docs.mindlogic.ai/docs/baze/api-gateway/getting-started/authentication)를 참고하세요.
+2. 체크토큰 위젯 우클릭 → **계정 연결 → BAZE 크레딧 연결**을 선택하거나, BAZE 카드의 API 키 연결 설정을 누르세요.
+3. 키를 붙여넣고 **연결 확인**을 선택하세요. JSON 파일, Node.js, 명령 프롬프트가 필요하지 않습니다.
+4. 연결에 성공하면 BAZE 카드가 활성화되고 15초 간격 및 대화 상태 변화에 따라 크레딧을 조회합니다. API 요청 실패 시 다시 시도하며 이전 성공값은 갱신 시각과 함께 표시합니다.
+
+이 방식은 [공식 크레딧 조회 API](https://docs.mindlogic.ai/docs/general/api-gateway/reference/credits)에 HTTPS GET으로 접속합니다. API 키는 연결 확인 성공 후 Windows DPAPI(CurrentUser)로 암호화하여 이 PC에 저장합니다. 키는 채팅/GitHub에 올리지 마세요. 기존 키가 있으면 유효한 새 키로 교체하거나 **계정 연결 → BAZE 저장 키 삭제**에서 위젯에 저장된 키만 지울 수 있습니다. 기존 `BAZE_API_KEY` 환경 변수 또는 기존 CLI 연결은 삭제하지 않습니다.
+
+API 키 발급이 제한된 계정은 공식 조건을 충족한 기존 키가 없으면 크레딧을 연결할 수 없습니다. 해당 계정에서도 대화 상태 감지는 계속 사용할 수 있습니다. 기존 GitHub 배포 exe에는 아래 CLI 방식만 포함되어 있으므로 신규 UI를 쓰려면 수정된 소스에서 빌드해야 합니다.
+
 <details>
-<summary>BAZE 크레딧 연결하기</summary>
+<summary>기존 v1.3.1 CLI 방식 (신규 빌드에는 필요 없음)</summary>
 
 1. [Node.js](https://nodejs.org/en/download) Windows용 LTS 64비트를 기본 위치에 설치하세요. Claude 연결 때 이미 설치했다면 건너뛰세요.
 2. BAZE의 **API Gateway**에서 본인 계정의 API 키를 준비하세요. API 키는 사용 권한을 가진 비밀값이므로 채팅이나 GitHub에 올리지 마세요.
@@ -177,7 +197,7 @@ node $cli login
 ```
 
 4. 공식 도구가 키를 요청할 때 입력하세요. 이미 `BAZE_API_KEY`가 설정되어 있으면 해당 키가 우선 사용될 수 있습니다.
-5. 같은 PowerShell 창에서 `node $cli credits --json`을 실행하세요. 잔액 정보가 나오면 위젯을 다시 열고 **새로고침**을 누르세요.
+5. 같은 PowerShell 창에서 `node $cli credits --json`을 실행하세요. `--json`은 잔액 결과를 JSON 형식으로 출력하는 옵션이며 파일을 넣거나 복사할 필요는 없습니다. 잔액 정보가 나오면 위젯을 다시 열고 **새로고침**을 누르세요.
 
 웹에 로그인한 계정과 API 키의 계정이 같은지 확인하세요. 자세한 계산 방식은 [BAZE 공식 잔액 조회 문서](https://docs.mindlogic.ai/docs/general/api-gateway/reference/credits)에서 확인할 수 있습니다.
 
@@ -196,7 +216,7 @@ node $cli login
 | 완료한 대화가 계속 보여요 | Codex는 **최근 24시간 포함**을 확인하세요. 일반 ChatGPT와 BAZE는 화면에서 감지되는 동안 표시됩니다. |
 | Claude 로그인 창이 안 떠요 | [Claude 연결 도구 설치](#claude-code)를 먼저 마쳤는지 확인하세요. |
 | Gemini 연결 확인이 떠요 | `%LOCALAPPDATA%\AgentFloat\agy.exe` 파일과 Google 로그인 상태를 확인하세요. |
-| BAZE 조회 실패가 떠요 | [BAZE 크레딧 연결](#baze) 5번에서 잔액을 읽을 수 있는지 확인하세요. |
+| BAZE 연결 확인/조회 실패 | 위젯 우클릭 → 계정 연결 → BAZE 크레딧 연결에서 키를 확인하세요. 기존 v1.3.1은 CLI 연결 단계도 확인하세요. |
 
 ## 개인정보와 설정
 
@@ -251,6 +271,7 @@ Set-Location CheckToken
 | [Watch.cs](src/Watch.cs) | Codex 세션 추적과 대화 표시 설정 |
 | [ChatGPT.cs](src/ChatGPT.cs) · [Baze.cs](src/Baze.cs) | 창 감지 및 대화 상태 판별 |
 | [Slides.cs](src/Slides.cs) | 카드, 크레딧, 슬라이드, 등장·완료·퇴장 효과 |
+| [BazeCredits.cs](src/BazeCredits.cs) | BAZE 공식 크레딧 API, API 키 입력·암호화 저장, 기존 CLI 호환 |
 | [claude.cjs](tools/claude/claude.cjs) | Claude Code 사용량 화면 파싱 |
 | [SmokeTest.cs](tests/SmokeTest.cs) | 계정 없이 실행할 수 있는 기본 검증 |
 

@@ -68,6 +68,7 @@ partial class Meter
                 RedirectStandardError = true,
                 WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
             };
+            p.StartInfo.EnvironmentVariables.Remove("BAZE_API_KEY");
             p.Start();
             p.BeginErrorReadLine();
             using (var timer = new System.Threading.Timer(delegate {
@@ -123,6 +124,7 @@ partial class Meter
         foreach (var k in new[] { "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY",
                                   "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY" })
             s.EnvironmentVariables.Remove(k);
+        s.EnvironmentVariables.Remove("BAZE_API_KEY");
         return s;
     }
     static D Run(string exe, string args)
@@ -550,6 +552,15 @@ partial class Meter
         var menu = new ContextMenu();
         w.ContextMenu = menu;
         Controls(menu);
+        Item(menu, "전체 대화 완료 알림 (소리 · 팝업)", delegate {
+            notifyBaze = !notifyBaze;
+            SaveOptions();
+            Menu();
+        }).IsChecked = notifyBaze;
+        Item(menu, "완료 알림 미리보기", delegate {
+            NotifyChat("BAZE", new Chat { title = "인사 나누기" });
+        }).IsEnabled = notifyBaze;
+        Item(menu, "Antigravity 완료 알림 연결", ConfigureAgentHook).IsEnabled = !agentHook;
         var agents = Item(menu, "표시할 에이전트", null);
         for (int i = 0; i < 3; i++)
         {
@@ -591,6 +602,8 @@ partial class Meter
                 Login(id);
             });
         }
+        Item(login, "BAZE 크레딧 연결", ConfigureBazeCredits);
+        Item(login, "BAZE 저장 키 삭제", RemoveBazeKey).IsEnabled = File.Exists(BazeKeyPath());
         Item(login, "Claude Code 초기 설정 열기", delegate {
             try
             {
@@ -624,6 +637,7 @@ partial class Meter
     static void Main(string[] args)
     {
         if (args.Length > 0 && args[0] == BridgeOrigin) { Relay(); return; }
+        if (args.Length == 1 && args[0] == "--agy-stop") { RelayAgentStop(); return; }
         bool first;
         using (var mutex = new System.Threading.Mutex(true, @"Local\AgentFloatV14", out first))
         {
@@ -688,6 +702,8 @@ partial class Meter
                 Draw();
                 All();
                 Monitor();
+                if (args.Length == 1 && args[0] == "--connect-baze")
+                    w.Dispatcher.BeginInvoke(new Action(ConfigureBazeCredits));
             };
             app.Run(w);
         }

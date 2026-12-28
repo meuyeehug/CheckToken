@@ -15,7 +15,39 @@ partial class Meter
         readonly Dictionary<string, Chat> history = new Dictionary<string, Chat>();
         readonly Dictionary<string, DateTime> seen = new Dictionary<string, DateTime>();
         readonly Dictionary<string, DateTime> pushed = new Dictionary<string, DateTime>();
-        public void Clear() { history.Clear(); seen.Clear(); pushed.Clear(); }
+        public Action<Chat> Completed;
+        // One response may be observed by multiple tabs, each with its own turn UUID.
+        readonly Dictionary<string, DateTime> lastAlert = new Dictionary<string, DateTime>();
+        readonly Queue<string> alertedTurns = new Queue<string>();
+        bool AlreadyNotified(Chat c, Chat old, DateTime now)
+        {
+            if (c.turn != "")
+            {
+                if (alertedTurns.Contains(c.turn)) return true;
+                alertedTurns.Enqueue(c.turn);
+                if (alertedTurns.Count > 256) alertedTurns.Dequeue();
+            }
+            DateTime previous;
+            // Allow a newly started turn, but ignore delayed duplicates with no new start.
+            bool consecutive = old != null && old.state == "완료";
+            if (lastAlert.TryGetValue(c.id, out previous) &&
+                now - previous < TimeSpan.FromSeconds(consecutive ? 15 : 2))
+                return true;
+            lastAlert[c.id] = now;
+            return false;
+        }
+        void Record(Chat c, DateTime now)
+        {
+            Chat old;
+            bool known = history.TryGetValue(c.id, out old);
+            history[c.id] = c;
+            seen[c.id] = now;
+            if (Completed == null || c.state != "완료") return;
+            if (known && old.state == "완료" && (c.turn == "" || old.turn == c.turn)) return;
+            if (((known && Running(old)) || c.turn != "") && !AlreadyNotified(c, old, now))
+                Completed(c);
+        }
+        public void Clear() { history.Clear(); seen.Clear(); pushed.Clear(); lastAlert.Clear(); }
         public Dictionary<string, Chat> Snapshot() { return new Dictionary<string, Chat>(history); }
         public List<Chat> Merge(List<Chat> rows, DateTime scan)
         {
@@ -47,13 +79,14 @@ partial class Meter
                         && scan - old.last < TimeSpan.FromSeconds(35))
                         continue;
                 }
-                history[c.id] = c;
-                seen[c.id] = scan;
+                Record(c, scan);
             }
             return VisibleAt(DateTime.UtcNow);
         }
         public List<Chat> Push(Chat c, DateTime now)
         {
+            if (Completed != null && c.turn != "" && alertedTurns.Contains(c.turn))
+                return VisibleAt(now);
             Chat old;
             if (history.TryGetValue(c.id, out old))
             {
@@ -64,8 +97,8 @@ partial class Meter
                 if (old.state == "완료" && old.turn == c.turn && Running(c))
                     return VisibleAt(now);
             }
-            history[c.id] = c;
-            pushed[c.id] = seen[c.id] = now;
+            pushed[c.id] = now;
+            Record(c, now);
             return VisibleAt(now);
         }
         public List<Chat> VisibleAt(DateTime now)
@@ -80,6 +113,7 @@ partial class Meter
                     history.Remove(id);
                     seen.Remove(id);
                     pushed.Remove(id);
+                    lastAlert.Remove(id);
                 }
                 else if ((pushed.ContainsKey(id) && Running(c) && age.TotalSeconds < 65) || age.TotalSeconds < 4 || ((c.state == "완료" || Attention(c.state)) && age.TotalSeconds < 35))
                     result.Add(c);

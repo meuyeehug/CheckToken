@@ -6,8 +6,17 @@ using System.Windows.Automation;
 using System.Threading.Tasks;
 partial class Meter
 {
-    static Tracker bazeTracker = new Tracker();
+    static Tracker bazeTracker = new Tracker { Completed = c => NotifyChat("BAZE", c) };
     static int bazeGeneration;
+    static bool BazeMenu(string title)
+    {
+        return Regex.IsMatch(title.Trim(), @"^(API\s*키|API\s*keys?|마이\s*페이지|My\s*Page|API Gateway|설정|Settings)$",
+                             RegexOptions.IgnoreCase);
+    }
+    static bool BazePlaceholder(string title)
+    {
+        return Regex.IsMatch(title.Trim(), @"^(새\s*채팅|New Chat|BAZE|베이즈)?$", RegexOptions.IgnoreCase);
+    }
     static string BazeState(bool stop, bool feedback, bool composer, Chat prev)
     {
         if (stop)
@@ -73,7 +82,7 @@ partial class Meter
                     url.Scheme != "https" || url.Host != "app.baze.co")
                     continue;
                 string title = Regex.Replace(doc.Current.Name, @"(?i)\s*[|\-·]\s*BAZE.*$", "").Trim();
-                if (title == "" || title == "BAZE")
+                if (BazeMenu(title) || BazePlaceholder(title))
                     continue;
                 string id = BazeId(url.AbsolutePath, title);
                 Chat prev;
@@ -131,7 +140,9 @@ partial class Meter
                 var now = DateTime.UtcNow;
 
                 Chat row = BazeObservation(prev, stop, feedback, composer, votes, now, signals);
+                if (row.state == "열림" || row.state == "상태 미확인") continue;
                 row.id = id;
+                row.browserWindow = win.Current.NativeWindowHandle;
                 row.title = Short(title);
                 result[id] = row;
             }

@@ -11,7 +11,7 @@ using System.Windows.Threading;
 using D = System.Collections.Generic.Dictionary<string, object>;
 partial class Meter
 {
-    static bool fetching;
+    static bool fetching, bazeUnauthorized;
     static D creditData;
     static string Units(D d, string field)
     {
@@ -34,6 +34,7 @@ partial class Meter
         creditTip = "전체 " + Amount(t, "quota") + " 크레딧\n사용 " + Amount(t, "used") + " 크레딧\n" +
                     creditTime + " 조회 · 작업 변화 시 및 15초마다 갱신";
         creditData = response;
+        bazeUnauthorized = false;
     }
     static bool LowCredits(D d)
     {
@@ -74,35 +75,42 @@ partial class Meter
             throw new InvalidDataException();
         return Convert.ToDecimal(d[field]).ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture);
     }
-    static D Credits()
-    {
-        var result = Run(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"nodejs\node.exe"),
-            @"baze-tools\node_modules\@mindlogic-ai\baze\dist\index.js credits --json");
-        if (S(result, "object") != "credit_balance")
-            throw new InvalidDataException();
-        return result;
-    }
     static async void RefreshCredits()
     {
-        if (!baze || fetching)
+        if (!baze || fetching || bazeConfiguring)
             return;
         fetching = true;
+        int generation = bazeCredentialGeneration;
         plans[3].Begin(DateTime.UtcNow);
         bool success = false;
         try
         {
-            SetBalance(await Task.Run(() => Credits()));
+            D result = await Task.Run(() => Credits());
+            if (generation != bazeCredentialGeneration) return;
+            SetBalance(result);
             success = true;
         }
-        catch
+        catch (BazeCreditException e)
         {
-            if (creditData == null) balance = "조회 실패";
+            if (generation != bazeCredentialGeneration) return;
+            bazeUnauthorized = e.Unauthorized;
+            if (bazeUnauthorized) balance = "인증 실패 (401)";
+            else balance = creditData == null ? "연결 확인" : Amount((D)creditData["total"], "remaining");
+            creditTip = e.Message;
+        }
+        catch (Exception)
+        {
+            if (generation != bazeCredentialGeneration) return;
+            bazeUnauthorized = false;
+            balance = creditData == null ? "조회 실패" : Amount((D)creditData["total"], "remaining");
             creditTip = "BAZE API 키와 연결 상태를 확인하세요.";
         }
-        plans[3].Finish(DateTime.UtcNow, success, 15);
-        fetching = false;
-        Draw();
+        finally
+        {
+            if (generation == bazeCredentialGeneration) plans[3].Finish(DateTime.UtcNow, success, 15);
+            fetching = false;
+            Draw();
+        }
     }
     class Deck
     {
@@ -249,6 +257,10 @@ partial class Meter
     }
     static FrameworkElement Done(Deck deck, Chat c)
     {
+        return CompletionBadge(deck.playing == c.id, (DateTime.UtcNow - deck.began).TotalMilliseconds);
+    }
+    static FrameworkElement CompletionBadge(bool playing, double elapsed)
+    {
         var group =
             new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var badge = new Grid { Width = 20, Height = 20, Margin = new Thickness(0, 0, 3, 0) };
@@ -269,8 +281,7 @@ partial class Meter
         badge.Children.Add(pen);
         group.Children.Add(badge);
         group.Children.Add(Text("완료", 12, 4, true));
-        double elapsed = (DateTime.UtcNow - deck.began).TotalMilliseconds;
-        if (deck.playing == c.id && elapsed < 1550 && SystemParameters.ClientAreaAnimation)
+        if (playing && elapsed < 1550 && SystemParameters.ClientAreaAnimation)
         {
             pen.StrokeDashOffset = 9;
             var stroke = new DoubleAnimation(9, 0, TimeSpan.FromMilliseconds(490)) {
@@ -597,6 +608,14 @@ partial class Meter
         ts.HorizontalAlignment = HorizontalAlignment.Right;
         line.Children.Add(ts);
         panel.Children.Add(line);
+        if (creditData == null || bazeUnauthorized)
+        {
+            var setup = Text("API 키 연결 설정 ↗", 11, 4, true);
+            setup.Cursor = System.Windows.Input.Cursors.Hand;
+            setup.ToolTip = creditTip;
+            setup.MouseLeftButtonDown += (sender, e) => { e.Handled = true; ConfigureBazeCredits(); };
+            panel.Children.Add(setup);
+        }
         if (creditData != null && !compact)
         {
             CreditRow(panel, "월간 사용량", (D)creditData["monthly_allocated"], 5);
